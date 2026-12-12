@@ -1,0 +1,77 @@
+# Chicks N' Drip - POS, online ordering, inventory and expenses (ASP.NET Core 8)
+
+Runs on Linux, deploys with Docker on Render, database and images on Supabase.
+
+## What is inside
+
+- **Admin** (`/Admin`): dashboard (sales, COGS, expenses, profit, payment breakdown, delivery fees, online order stats),
+  categories, products (with "Sold out / Not available" toggle), inventory, expenses, settings, test data.
+- **Cashier** (`/Pos`): two modes in one screen: **Manual POS** and **Online orders**. Cashiers move each online order through
+  Waiting, Preparing, On the way and Delivered, or cancel it. New orders play a sound and send a phone/tablet notification.
+- **Customers** (`/Order`): no login. Tap "Continue as guest" on the login page (or share the `/Order` link). They see the same
+  menu as the POS, enter name, mobile number and delivery address (block and lot), pay Cash or GCash, and get an order ID with a
+  live tracking page (Waiting for order, Preparing, On the way).
+
+## Run locally
+
+```bash
+dotnet restore
+dotnet build -c Release
+dotnet run
+```
+
+Open http://localhost:5080. A SQLite file is created in `App_Data/`. Demo logins (only when `ADMIN_PASSWORD` /
+`CASHIER_PASSWORD` are not set): `admin` / `admin123` and `cashier` / `cashier123`.
+
+If you ran an older version of this project against the same database, delete `App_Data/chicksndrip.db` (or drop the
+tables in Postgres) once. The tables are created by the app and are not altered afterwards.
+
+## Supabase setup (database + image storage)
+
+1. Create a project at supabase.com (pick the region closest to you).
+2. Click **Connect**, choose **Session pooler**, copy the URI and replace the password.
+   Use the session pooler, not the "Direct connection": direct is IPv6-only on the free plan and Render cannot reach it.
+   Special characters in the password must be URL-encoded (or use a password with letters and numbers only).
+3. Put that URI in the `DATABASE_URL` environment variable. On start, the app creates its tables and turns on row level
+   security so the Supabase Data API cannot expose them.
+4. For permanent product images, open **Project Settings > API Keys**, copy the **secret** key (or the legacy
+   `service_role` key), and set `SUPABASE_URL` (the Project URL) and `SUPABASE_SERVICE_KEY`. The `product-images`
+   bucket is created automatically. Keep this key private: it must only live in server environment variables.
+5. `supabase/setup.sql` does the same things by hand if you prefer the SQL editor.
+
+Free Supabase projects pause after about a week without activity. Open the dashboard to resume one.
+
+## Order alerts on phones and tablets
+
+On the device at the counter: open `/Pos`, tap the bell **Alerts**. Allow notifications.
+
+- Android and computers: works in the browser, even when the tab is in the background.
+- iPhone / iPad (iOS or iPadOS 16.4+): open the site in Safari, Share > **Add to Home Screen**, open it from the Home Screen
+  icon, then tap the bell. Without this, iOS cannot show background notifications.
+- While the POS screen is open it also plays a repeating sound until the order is accepted.
+- Admin > Settings has **Send a test alert**.
+
+Alert keys (VAPID) are generated once and stored in the database. Set `VAPID_SUBJECT` to your own email.
+
+## Environment variables
+
+| Variable | Purpose |
+|---|---|
+| `DATABASE_URL` | PostgreSQL URL (Supabase session pooler). Not set = SQLite. |
+| `ADMIN_PASSWORD`, `CASHIER_PASSWORD` | Passwords for the two accounts, read on the first start only. |
+| `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`, `SUPABASE_BUCKET` | Supabase Storage for product images. Not set = local disk. |
+| `APP_TIMEZONE` | Business time zone. Default `Asia/Manila`. |
+| `VAPID_SUBJECT` | Your contact email for push notifications, as `mailto:you@example.com`. |
+| `UPLOAD_PATH` | Local image folder (only used when Supabase Storage is not configured). |
+
+## Deploy on Render
+
+1. Push this folder to a GitHub repository.
+2. Render > **New > Web Service** > pick the repository. Render detects the `Dockerfile`.
+3. Choose the same region as your Supabase project if possible. Add the environment variables above.
+4. Advanced > **Health Check Path**: `/healthz`. Create the service.
+
+Or use the Blueprint: **New > Blueprint** and select the repository (`render.yaml`).
+
+Render free web services sleep after inactivity, so the first visit can take a while, and order alerts only arrive while
+the service is awake. Use a paid instance for a shop that takes orders all day.

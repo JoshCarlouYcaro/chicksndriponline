@@ -1,0 +1,56 @@
+using ChicksNDrip.Models;
+using Microsoft.AspNetCore.DataProtection.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore;
+
+namespace ChicksNDrip.Data;
+
+public class AppDbContext : DbContext, IDataProtectionKeyContext
+{
+    public AppDbContext(DbContextOptions<AppDbContext> options) : base(options) { }
+
+    public DbSet<User> Users { get; set; }
+    public DbSet<Category> Categories { get; set; }
+    public DbSet<Product> Products { get; set; }
+    public DbSet<Order> Orders { get; set; }
+    public DbSet<OrderItem> OrderItems { get; set; }
+    public DbSet<InventoryLog> InventoryLogs { get; set; }
+    public DbSet<Expense> Expenses { get; set; }
+    public DbSet<AppSetting> AppSettings { get; set; }
+    public DbSet<DeviceSubscription> DeviceSubscriptions { get; set; }
+
+    // Keeps login cookies and anti-forgery tokens valid across restarts and redeploys.
+    public DbSet<DataProtectionKey> DataProtectionKeys { get; set; }
+
+    protected override void ConfigureConventions(ModelConfigurationBuilder builder)
+    {
+        builder.Properties<decimal>().HavePrecision(18, 2);
+        // Timestamps are stored as Philippine local time, so use a column type with no time zone.
+        if (Database.IsNpgsql()) builder.Properties<DateTime>().HaveColumnType("timestamp without time zone");
+    }
+
+    protected override void OnModelCreating(ModelBuilder mb)
+    {
+        mb.Entity<User>().HasIndex(u => u.Username).IsUnique();
+        mb.Entity<Order>().HasIndex(o => o.OrderDate);
+        mb.Entity<Expense>().HasIndex(e => e.ExpenseDate);
+
+        mb.Entity<Product>().HasOne(p => p.Category).WithMany(c => c.Products)
+            .HasForeignKey(p => p.CategoryID).OnDelete(DeleteBehavior.Restrict);
+        // Online orders have no cashier until staff handle them, so the cashier is optional.
+        mb.Entity<Order>().HasOne(o => o.Cashier).WithMany()
+            .HasForeignKey(o => o.CashierID).IsRequired(false).OnDelete(DeleteBehavior.Restrict);
+        mb.Entity<Order>().HasIndex(o => o.PublicToken).IsUnique();
+        mb.Entity<Order>().HasIndex(o => new { o.Source, o.Status });
+        mb.Entity<DeviceSubscription>().HasIndex(s => s.Endpoint).IsUnique();
+
+        // Be explicit for the one nullable timestamp: Npgsql refuses "unspecified" times in timestamptz columns.
+        if (Database.IsNpgsql())
+            mb.Entity<Order>().Property(o => o.StatusUpdatedAt).HasColumnType("timestamp without time zone");
+        mb.Entity<OrderItem>().HasOne(i => i.Order).WithMany(o => o.Items)
+            .HasForeignKey(i => i.OrderID).OnDelete(DeleteBehavior.Cascade);
+        mb.Entity<OrderItem>().HasOne(i => i.Product).WithMany()
+            .HasForeignKey(i => i.ProductID).OnDelete(DeleteBehavior.Restrict);
+        mb.Entity<InventoryLog>().HasOne(l => l.Product).WithMany()
+            .HasForeignKey(l => l.ProductID).OnDelete(DeleteBehavior.Restrict);
+    }
+}

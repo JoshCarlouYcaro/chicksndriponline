@@ -1,0 +1,126 @@
+@model List<Product>
+@{
+    ViewBag.Title = "Inventory";
+    var logs = (List<InventoryLog>)ViewBag.Logs;
+    int low = Model.Count(p => p.StockStatus == "low");
+    int outCount = Model.Count(p => p.StockStatus == "out");
+}
+
+<div class="stat-row">
+    <div class="card stat"><span class="muted">Products tracked</span><strong>@Model.Count</strong></div>
+    <div class="card stat"><span class="muted">Low stock</span><strong class="@(low > 0 ? "text-warn" : "")">@low</strong></div>
+    <div class="card stat"><span class="muted">Out of stock</span><strong class="@(outCount > 0 ? "text-bad" : "")">@outCount</strong></div>
+</div>
+
+<div class="card">
+    <div class="card-head"><h3>Stock levels</h3></div>
+    @if (Model.Count == 0)
+    {
+        <div class="empty-state">
+            <span class="material-symbols-outlined">warehouse</span>
+            <h3>Nothing to track yet</h3>
+            <p>Products you add will appear here with their stock levels.</p>
+            <a class="btn btn-primary" asp-controller="Admin" asp-action="ProductForm"><span class="material-symbols-outlined">add</span>Add product</a>
+        </div>
+    }
+    else
+    {
+        <div class="table-wrap">
+            <table class="table">
+                <thead><tr><th>Product</th><th>Category</th><th class="r">In stock</th><th class="r">Alert at</th><th class="r">Cost</th><th>Status</th><th></th></tr></thead>
+                <tbody>
+                    @foreach (var p in Model)
+                    {
+                        <tr>
+                            <td><strong>@p.Label</strong>@if (p.IsTest) {<span class="badge test">TEST</span>}</td>
+                            <td>@p.Category.CategoryName</td>
+                            <td class="r"><strong>@p.StockQuantity</strong></td>
+                            <td class="r">@p.LowStockThreshold</td>
+                            <td class="r">&#8369;@p.CostPrice.ToString("N2")</td>
+                            <td><partial name="_StockBadge" model="p" /></td>
+                            <td class="r">
+                                <button type="button" class="btn btn-sm btn-primary" data-restock data-id="@p.ProductID" data-name="@p.Label" data-cost="@p.CostPrice.ToString("0.00")"><span class="material-symbols-outlined">add_box</span>Stock-in</button>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+</div>
+
+<div class="card">
+    <div class="card-head"><h3>Recent stock movements</h3></div>
+    @if (logs.Count == 0)
+    {
+        <div class="empty-inline"><span class="material-symbols-outlined">history</span>No stock movements logged yet.</div>
+    }
+    else
+    {
+        <div class="table-wrap">
+            <table class="table">
+                <thead><tr><th>Date</th><th>Product</th><th>Movement</th><th class="r">Quantity</th><th class="r">Unit cost</th></tr></thead>
+                <tbody>
+                    @foreach (var l in logs)
+                    {
+                        <tr>
+                            <td>@l.DateLogged.ToString("MMM d, h:mm tt")</td>
+                            <td>@l.Product.Label</td>
+                            <td>
+                                @if (l.ActionType == "StockIn")
+                                {
+                                    <span class="badge ok"><span class="material-symbols-outlined">add_box</span>Stock-in</span>
+                                }
+                                else if (l.ActionType == "VoidReturn")
+                                {
+                                    <span class="badge muted"><span class="material-symbols-outlined">undo</span>Void return</span>
+                                }
+                                else
+                                {
+                                    <span class="badge warn"><span class="material-symbols-outlined">shopping_cart</span>Sale</span>
+                                }
+                            </td>
+                            <td class="r">@(l.QuantityChanged > 0 ? "+" : "")@l.QuantityChanged</td>
+                            <td class="r">&#8369;@l.UnitCost.ToString("N2")</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+</div>
+
+<div class="modal" id="stockModal">
+    <div class="modal-box">
+        <div class="modal-head"><h3>Stock-in</h3><button type="button" class="icon-btn" data-close aria-label="Close"><span class="material-symbols-outlined">close</span></button></div>
+        <form asp-action="Restock" asp-controller="Admin" method="post">
+            <input type="hidden" name="productId" id="stockId" />
+            <div class="readonly" id="stockName"></div>
+            <div class="field-row top-gap">
+                <div class="field"><label for="stockQty">Quantity to add</label><input class="input" type="number" min="1" step="1" id="stockQty" name="quantity" inputmode="numeric" required /></div>
+                <div class="field"><label for="stockCost">Unit cost (&#8369;)</label><input class="input" type="number" min="0" step="0.01" id="stockCost" name="unitCost" inputmode="decimal" required /></div>
+            </div>
+            <label class="check"><input type="checkbox" name="updateCost" value="true" /><input type="hidden" name="updateCost" value="false" />Also set this as the product's cost price</label>
+            <div class="modal-actions"><button type="button" class="btn" data-close>Cancel</button><button type="submit" class="btn btn-primary"><span class="material-symbols-outlined">save</span>Add to stock</button></div>
+        </form>
+    </div>
+</div>
+
+@section scripts {
+<script>
+(function () {
+    var m = document.getElementById('stockModal');
+    document.querySelectorAll('[data-restock]').forEach(function (b) {
+        b.addEventListener('click', function () {
+            document.getElementById('stockId').value = b.dataset.id;
+            document.getElementById('stockName').textContent = b.dataset.name;
+            document.getElementById('stockCost').value = b.dataset.cost;
+            document.getElementById('stockQty').value = '';
+            m.classList.add('open');
+            document.getElementById('stockQty').focus();
+        });
+    });
+    m.addEventListener('click', function (e) { if (e.target === m || e.target.closest('[data-close]')) m.classList.remove('open'); });
+})();
+</script>
+}
