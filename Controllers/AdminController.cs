@@ -10,7 +10,7 @@ using Microsoft.EntityFrameworkCore;
 namespace ChicksNDrip.Controllers;
 
 [Authorize(Roles = Const.Admin)]
-public class AdminController : Controller
+public partial class AdminController : Controller
 {
     private static readonly string[] AllowedExtensions = { ".jpg", ".jpeg", ".png", ".webp" };
     private const long MaxImageBytes = 5 * 1024 * 1024;
@@ -36,89 +36,18 @@ public class AdminController : Controller
     }
 
     // ------------------------------------------------------------------ Dashboard
-    public IActionResult Dashboard(string range, DateTime? fromDate, DateTime? toDate)
+    // Today at a glance plus all-time totals. Yesterday, week, month and custom ranges live on the Reports page.
+    public IActionResult Dashboard()
     {
-        DateTime today = AppClock.Today, start, end;
-        string label;
-        switch ((range ?? "today").ToLowerInvariant())
-        {
-            case "yesterday":
-                range = "yesterday"; start = today.AddDays(-1); end = today; label = "Yesterday"; break;
-            case "week":
-                {
-                    range = "week";
-                    int diff = ((int)today.DayOfWeek + 6) % 7;
-                    start = today.AddDays(-diff); end = start.AddDays(7); label = "This Week"; break;
-                }
-            case "month":
-                range = "month"; start = new DateTime(today.Year, today.Month, 1); end = start.AddMonths(1); label = "This Month"; break;
-            case "custom":
-                range = "custom";
-                start = (fromDate ?? today).Date;
-                end = (toDate ?? start).Date.AddDays(1);
-                if (end <= start) end = start.AddDays(1);
-                label = start.ToString("MMM d, yyyy") + (end.AddDays(-1) > start ? " to " + end.AddDays(-1).ToString("MMM d, yyyy") : "");
-                break;
-            default:
-                range = "today"; start = today; end = today.AddDays(1); label = "Today"; break;
-        }
-
-        var todaySummary = Summarize(today, today.AddDays(1), out _);
-        var period = Summarize(start, end, out var banks);
-
-        // Aggregated in memory so decimal sums behave the same on PostgreSQL and SQLite.
-        var items = _db.OrderItems.AsNoTracking()
-            .Where(i => i.Order.Status == Const.Completed && i.Order.OrderDate >= start && i.Order.OrderDate < end)
-            .Select(i => new { i.ProductID, i.Quantity, i.Subtotal })
-            .ToList();
-        var best = items
-            .GroupBy(i => i.ProductID)
-            .Select(g => new { ProductID = g.Key, Qty = g.Sum(x => x.Quantity), Revenue = g.Sum(x => x.Subtotal) })
-            .OrderByDescending(x => x.Qty).ThenByDescending(x => x.Revenue)
-            .Take(5)
-            .ToList();
-        var ids = best.Select(b => b.ProductID).ToList();
-        var names = _db.Products.AsNoTracking()
-            .Where(p => ids.Contains(p.ProductID))
-            .ToList()
-            .ToDictionary(p => p.ProductID, p => p.Label);
-
-        var recent = _db.Orders.AsNoTracking()
-            .Where(o => o.OrderDate >= start && o.OrderDate < end)
-            .OrderByDescending(o => o.OrderDate)
-            .Take(25)
-            .Select(o => new OrderRow
-            {
-                OrderID = o.OrderID,
-                OrderNumber = o.OrderNumber,
-                OrderDate = o.OrderDate,
-                OrderType = o.OrderType,
-                ItemsSold = o.Items.Sum(i => i.Quantity),
-                DeliveryFee = o.DeliveryFee,
-                TotalAmount = o.TotalAmount,
-                PaymentMethod = o.PaymentMethod,
-                BankName = o.BankName,
-                IsTest = o.IsTest,
-                Source = o.Source,
-                FulfillmentStatus = o.FulfillmentStatus,
-                Status = o.Status
-            })
-            .ToList();
-
-        var onlineToday = OnlineStatsFor(today, today.AddDays(1));
+        var today = AppClock.Today;
+        var tomorrow = today.AddDays(1);
 
         var vm = new DashboardVM
         {
-            Range = range,
-            RangeLabel = label,
-            From = start,
-            To = end.AddDays(-1),
-            Today = todaySummary,
-            OnlineToday = onlineToday,
-            Period = period,
-            Banks = banks,
-            BestSellers = best.Select(b => new BestSellerRow { Name = names[b.ProductID], Quantity = b.Qty, Revenue = b.Revenue }).ToList(),
-            Recent = recent,
+            Today = Summarize(today, tomorrow, out _),
+            Overall = Summarize(AllTimeStart, tomorrow, out _),
+            OnlineToday = OnlineStatsFor(today, tomorrow),
+            Recent = ToRows(_db.Orders.AsNoTracking().OrderByDescending(o => o.OrderDate).Take(8)).ToList(),
             TestCategories = _db.Categories.Count(c => c.IsTest),
             TestProducts = _db.Products.Count(p => p.IsTest),
             TestOrders = _db.Orders.Count(o => o.IsTest)
@@ -197,19 +126,8 @@ public class AdminController : Controller
             order.Status = Const.Voided;
             foreach (var item in order.Items)
             {
-                int qty = item.Quantity;
-                int productId = item.ProductID;
-                _db.Products.Where(p => p.ProductID == productId)
-                    .ExecuteUpdate(s => s.SetProperty(p => p.StockQuantity, p => p.StockQuantity + qty));
-                _db.InventoryLogs.Add(new InventoryLog
-                {
-                    ProductID = productId,
-                    ActionType = Const.VoidReturn,
-                    QuantityChanged = qty,
-                    UnitCost = item.UnitCost,
-                    DateLogged = now,
-                    OrderID = order.OrderID
-                });
+                StockHelper.ReturnStock(_db, item);
+                StockHelper.LogReturn(_db, item, order.OrderID, now);
             }
             _db.SaveChanges();
             tx.Commit();
@@ -263,28 +181,11 @@ public class AdminController : Controller
         return RedirectToAction("Categories");
     }
 
-    [HttpPost]
-    public IActionResult DeleteCategory(int id)
-    {
-        var c = _db.Categories.Find(id);
-        if (c == null) return NotFound();
-        if (_db.Products.Any(p => p.CategoryID == id))
-        {
-            TempData["Error"] = "This category still has products. Move or delete them first, or set the category to inactive.";
-        }
-        else
-        {
-            _db.Categories.Remove(c);
-            _db.SaveChanges();
-            TempData["Success"] = "Category deleted.";
-        }
-        return RedirectToAction("Categories");
-    }
 
     // ------------------------------------------------------------------ Products
     public IActionResult Products(string q, int? categoryId)
     {
-        var query = _db.Products.AsNoTracking().Include(p => p.Category).AsQueryable();
+        var query = _db.Products.AsNoTracking().Include(p => p.Category).Include(p => p.StockPool).AsQueryable();
         if (!string.IsNullOrWhiteSpace(q))
         {
             var term = q.Trim().ToLower();
@@ -317,9 +218,12 @@ public class AdminController : Controller
             vm.IsActive = p.IsActive;
             vm.IsTest = p.IsTest;
             vm.IsAvailable = p.IsAvailable;
+            vm.StockPoolID = p.StockPoolID;
+            vm.PoolUnits = p.PoolUnits;
             vm.ExistingImagePath = p.ImagePath;
         }
         vm.Categories = LoadCategories();
+        vm.Pools = LoadPools();
         return View(vm);
     }
 
@@ -350,10 +254,13 @@ public class AdminController : Controller
 
         if (vm.CategoryID.HasValue && !_db.Categories.Any(c => c.CategoryID == vm.CategoryID.Value))
             ModelState.AddModelError("CategoryID", "That category no longer exists.");
+        if (vm.StockPoolID.HasValue && !_db.StockPools.Any(x => x.StockPoolID == vm.StockPoolID.Value))
+            ModelState.AddModelError("StockPoolID", "That shared stock no longer exists.");
 
         if (!ModelState.IsValid)
         {
             vm.Categories = LoadCategories();
+            vm.Pools = LoadPools();
             if (p != null)
             {
                 vm.ExistingImagePath = p.ImagePath;
@@ -365,7 +272,7 @@ public class AdminController : Controller
         string oldImage = null;
         if (isNew)
         {
-            p = new Product { StockQuantity = vm.StockQuantity };
+            p = new Product { StockQuantity = vm.StockPoolID.HasValue ? 0 : vm.StockQuantity };
             _db.Products.Add(p);
         }
         else
@@ -382,6 +289,9 @@ public class AdminController : Controller
         p.IsActive = vm.IsActive;
         p.IsTest = vm.IsTest;
         p.IsAvailable = vm.IsAvailable;
+        p.StockPoolID = vm.StockPoolID;
+        p.PoolUnits = Math.Max(1, vm.PoolUnits);
+        if (vm.StockPoolID.HasValue) p.StockQuantity = 0; // a pooled product has no stock of its own
 
         if (hasFile)
         {
@@ -394,6 +304,7 @@ public class AdminController : Controller
                 _logger.LogError(ex, "Product image upload failed.");
                 ModelState.AddModelError("ImageFile", "The image could not be uploaded. " + ex.Message);
                 vm.Categories = LoadCategories();
+                vm.Pools = LoadPools();
                 if (!isNew)
                 {
                     vm.ExistingImagePath = oldImage;
@@ -428,36 +339,50 @@ public class AdminController : Controller
         return RedirectToAction("Products");
     }
 
-    [HttpPost]
-    public IActionResult DeleteProduct(int id)
-    {
-        var p = _db.Products.Find(id);
-        if (p == null) return NotFound();
-
-        if (_db.OrderItems.Any(i => i.ProductID == id))
-        {
-            p.IsActive = false;
-            _db.SaveChanges();
-            TempData["Success"] = "\"" + p.Label + "\" has sales history, so it was hidden from the POS instead of deleted.";
-        }
-        else
-        {
-            var image = p.ImagePath;
-            _db.InventoryLogs.RemoveRange(_db.InventoryLogs.Where(l => l.ProductID == id));
-            _db.Products.Remove(p);
-            _db.SaveChanges();
-            if (!string.IsNullOrEmpty(image)) DeleteImage(image);
-            TempData["Success"] = "Product deleted.";
-        }
-        return RedirectToAction("Products");
-    }
 
     // ------------------------------------------------------------------ Inventory
     public IActionResult Inventory()
     {
+        var pools = _db.StockPools.AsNoTracking().OrderBy(x => x.Name).ToList();
+        var pooled = _db.Products.AsNoTracking().Where(p => p.StockPoolID != null)
+            .OrderBy(p => p.Name).ThenBy(p => p.Flavor).ToList();
+
+        ViewBag.Pools = pools.Select(x => new PoolRow
+        {
+            StockPoolID = x.StockPoolID,
+            Name = x.Name,
+            Unit = x.Unit,
+            Quantity = x.Quantity,
+            LowStockThreshold = x.LowStockThreshold,
+            IsTest = x.IsTest,
+            Status = x.StockStatus,
+            Products = pooled.Where(p => p.StockPoolID == x.StockPoolID)
+                .Select(p => p.Label + (p.PoolUnits > 1 ? " (" + p.PoolUnits + " " + x.Unit + " each)" : ""))
+                .ToList()
+        }).ToList();
+
+        var poolLogs = _db.StockPoolLogs.AsNoTracking()
+            .OrderByDescending(l => l.DateLogged).ThenByDescending(l => l.StockPoolLogID).Take(15).ToList();
+        var logProductIds = poolLogs.Where(l => l.ProductID.HasValue).Select(l => l.ProductID.Value).Distinct().ToList();
+        var labels = _db.Products.AsNoTracking().Where(p => logProductIds.Contains(p.ProductID)).ToList()
+            .ToDictionary(p => p.ProductID, p => p.Label);
+        ViewBag.PoolLogs = poolLogs.Select(l =>
+        {
+            var pool = pools.FirstOrDefault(x => x.StockPoolID == l.StockPoolID);
+            return new PoolLogRow
+            {
+                DateLogged = l.DateLogged,
+                PoolName = pool != null ? pool.Name : "(removed pool)",
+                Unit = pool != null ? pool.Unit : "",
+                ProductLabel = l.ProductID.HasValue && labels.ContainsKey(l.ProductID.Value) ? labels[l.ProductID.Value] : null,
+                ActionType = l.ActionType,
+                QuantityChanged = l.QuantityChanged
+            };
+        }).ToList();
+
         ViewBag.Logs = _db.InventoryLogs.AsNoTracking().Include(l => l.Product)
             .OrderByDescending(l => l.DateLogged).Take(15).ToList();
-        return View(_db.Products.AsNoTracking().Include(p => p.Category)
+        return View(_db.Products.AsNoTracking().Include(p => p.Category).Include(p => p.StockPool)
             .OrderBy(p => p.Name).ThenBy(p => p.Flavor).ToList());
     }
 
@@ -472,6 +397,11 @@ public class AdminController : Controller
 
         var p = _db.Products.AsNoTracking().FirstOrDefault(x => x.ProductID == productId);
         if (p == null) return NotFound();
+        if (p.StockPoolID.HasValue)
+        {
+            TempData["Error"] = "\"" + p.Label + "\" uses shared stock. Add stock to its shared pool instead.";
+            return RedirectToAction("Inventory");
+        }
 
         using var tx = _db.Database.BeginTransaction();
         _db.Products.Where(x => x.ProductID == productId)
@@ -536,18 +466,6 @@ public class AdminController : Controller
         return RedirectToAction("Expenses");
     }
 
-    [HttpPost]
-    public IActionResult DeleteExpense(int id)
-    {
-        var e = _db.Expenses.Find(id);
-        if (e != null)
-        {
-            _db.Expenses.Remove(e);
-            _db.SaveChanges();
-            TempData["Success"] = "Expense removed.";
-        }
-        return RedirectToAction("Expenses");
-    }
 
     // ------------------------------------------------------------------ Test data
     public IActionResult TestData()
@@ -588,9 +506,17 @@ public class AdminController : Controller
 
         using var tx = _db.Database.BeginTransaction();
         _db.Categories.Add(category);
+
+        var poolName = "Test Chicken (pcs)";
+        if (_db.StockPools.Any(x => x.Name.ToLower() == poolName.ToLower())) poolName = "Test Chicken (pcs, sample)";
+        var pool = new StockPool { Name = poolName, Unit = "pcs", Quantity = 150, LowStockThreshold = 10, IsTest = true };
+        _db.StockPools.Add(pool);
+
         var created = new List<Product>();
         foreach (var x in samples)
         {
+            // The chicken meals share one chicken supply; the rice has its own stock.
+            bool sharesChicken = x.Name != "Test Unli-Rice";
             var product = new Product
             {
                 Category = category,
@@ -598,7 +524,9 @@ public class AdminController : Controller
                 Flavor = x.Flavor,
                 SellingPrice = x.Price,
                 CostPrice = x.Cost,
-                StockQuantity = x.Stock,
+                StockQuantity = sharesChicken ? 0 : x.Stock,
+                StockPool = sharesChicken ? pool : null,
+                PoolUnits = 1,
                 LowStockThreshold = 5,
                 IsActive = true,
                 IsTest = true
@@ -611,6 +539,7 @@ public class AdminController : Controller
         var now = AppClock.Now;
         foreach (var product in created)
         {
+            if (product.StockQuantity <= 0) continue;
             _db.InventoryLogs.Add(new InventoryLog
             {
                 ProductID = product.ProductID,
@@ -620,10 +549,17 @@ public class AdminController : Controller
                 DateLogged = now
             });
         }
+        _db.StockPoolLogs.Add(new StockPoolLog
+        {
+            StockPoolID = pool.StockPoolID,
+            ActionType = Const.StockIn,
+            QuantityChanged = pool.Quantity,
+            DateLogged = now
+        });
         _db.SaveChanges();
         tx.Commit();
 
-        TempData["Success"] = "Sample test data loaded: 1 category and " + created.Count + " products. Open the POS to try them.";
+        TempData["Success"] = "Sample test data loaded: 1 category and " + created.Count + " products and a shared chicken stock of " + pool.Quantity + " pcs. Open the POS to try them.";
         return RedirectToAction("TestData");
     }
 
@@ -639,35 +575,57 @@ public class AdminController : Controller
             .Select(o => o.OrderID)
             .ToList();
 
-        // Completed test orders that also sold real products: put that real stock back.
-        var restock = _db.OrderItems.AsNoTracking()
-            .Where(i => testOrderIds.Contains(i.OrderID) && i.Order.Status == Const.Completed && !testProductIds.Contains(i.ProductID))
-            .Select(i => new { i.ProductID, i.Quantity })
-            .ToList()
-            .GroupBy(i => i.ProductID)
-            .Select(g => new { ProductID = g.Key, Qty = g.Sum(x => x.Quantity) })
+        // Test orders that still hold stock: put back the stock of real products and real shared pools.
+        // (Test products and test pools are deleted below, so they need no restocking.)
+        var testPoolIds = _db.StockPools.Where(x => x.IsTest).Select(x => x.StockPoolID).ToList();
+        var heldLines = _db.OrderItems.AsNoTracking()
+            .Where(i => testOrderIds.Contains(i.OrderID) && (i.Order.Status == Const.Completed || i.Order.Status == Const.Pending))
+            .Select(i => new { i.ProductID, i.Quantity, i.StockPoolID, i.PoolPieces })
             .ToList();
-        foreach (var r in restock)
+        foreach (var g in heldLines.Where(l => l.StockPoolID.HasValue && !testPoolIds.Contains(l.StockPoolID.Value)).GroupBy(l => l.StockPoolID.Value))
         {
-            int productId = r.ProductID;
-            int qty = r.Qty;
-            _db.Products.Where(p => p.ProductID == productId)
-                .ExecuteUpdate(s => s.SetProperty(p => p.StockQuantity, p => p.StockQuantity + qty));
+            int poolId = g.Key;
+            int pieces = g.Sum(l => l.PoolPieces);
+            _db.StockPools.Where(x => x.StockPoolID == poolId)
+                .ExecuteUpdate(s => s.SetProperty(x => x.Quantity, x => x.Quantity + pieces));
+        }
+        foreach (var g in heldLines.Where(l => !l.StockPoolID.HasValue && !testProductIds.Contains(l.ProductID)).GroupBy(l => l.ProductID))
+        {
+            int productId = g.Key;
+            int qty = g.Sum(l => l.Quantity);
+            _db.Products.Where(x => x.ProductID == productId)
+                .ExecuteUpdate(s => s.SetProperty(x => x.StockQuantity, x => x.StockQuantity + qty));
         }
 
         var images = _db.Products.Where(p => p.IsTest && p.ImagePath != null).Select(p => p.ImagePath).ToList();
 
+        _db.AuditLogs.Add(NewAudit("Multiple", "TEST", "CLEAR_TEST", new
+        {
+            summary = "Cleared test data",
+            categories = _db.Categories.Count(c => c.IsTest),
+            products = testProductIds.Count,
+            orders = testOrderIds.Count,
+            expenses = _db.Expenses.Count(e => e.IsTest),
+            pools = testPoolIds.Count
+        }, null));
+        _db.SaveChanges();
+
         _db.InventoryLogs.Where(l => (l.OrderID != null && testOrderIds.Contains(l.OrderID.Value)) || testProductIds.Contains(l.ProductID)).ExecuteDelete();
+        _db.StockPoolLogs.Where(l => (l.OrderID != null && testOrderIds.Contains(l.OrderID.Value)) || testPoolIds.Contains(l.StockPoolID)).ExecuteDelete();
         _db.OrderItems.Where(i => testOrderIds.Contains(i.OrderID)).ExecuteDelete();
         int orders = _db.Orders.Where(o => testOrderIds.Contains(o.OrderID)).ExecuteDelete();
         int products = _db.Products.Where(p => p.IsTest).ExecuteDelete();
+        // A real product that was linked to a test pool goes back to its own stock.
+        _db.Products.Where(p => p.StockPoolID != null && testPoolIds.Contains(p.StockPoolID.Value))
+            .ExecuteUpdate(s => s.SetProperty(p => p.StockPoolID, p => (int?)null));
+        int pools = _db.StockPools.Where(x => x.IsTest).ExecuteDelete();
         int categories = _db.Categories.Where(c => c.IsTest && !c.Products.Any()).ExecuteDelete();
         int expenses = _db.Expenses.Where(e => e.IsTest).ExecuteDelete();
         tx.Commit();
 
         foreach (var image in images) DeleteImage(image);
 
-        TempData["Success"] = "Test data cleared: " + categories + " categories, " + products + " products, " + orders + " orders, " + expenses + " expenses.";
+        TempData["Success"] = "Test data cleared: " + categories + " categories, " + products + " products, " + orders + " orders, " + expenses + " expenses, " + pools + " shared stock pools.";
         return RedirectToAction("TestData");
     }
 
@@ -683,11 +641,24 @@ public class AdminController : Controller
 
         using var tx = _db.Database.BeginTransaction();
         var images = _db.Products.Where(p => p.ImagePath != null).Select(p => p.ImagePath).ToList();
+
+        _db.AuditLogs.Add(NewAudit("Multiple", "ALL", "WIPE_ALL", new
+        {
+            summary = "Wiped all menu, order and expense data",
+            categories = _db.Categories.Count(),
+            products = _db.Products.Count(),
+            orders = _db.Orders.Count(),
+            expenses = _db.Expenses.Count(),
+            inventoryLogs = _db.InventoryLogs.Count()
+        }, null));
+        _db.SaveChanges();
         _db.InventoryLogs.ExecuteDelete();
+        _db.StockPoolLogs.ExecuteDelete();
         _db.OrderItems.ExecuteDelete();
         _db.Orders.ExecuteDelete();
         _db.Expenses.ExecuteDelete();
         _db.Products.ExecuteDelete();
+        _db.StockPools.ExecuteDelete();
         _db.Categories.ExecuteDelete();
         tx.Commit();
 
@@ -759,6 +730,13 @@ public class AdminController : Controller
     }
 
     // ------------------------------------------------------------------ Helpers
+    private List<SelectListItem> LoadPools()
+    {
+        return _db.StockPools.AsNoTracking().OrderBy(x => x.Name).ToList()
+            .Select(x => new SelectListItem { Value = x.StockPoolID.ToString(), Text = x.Name + " (" + x.Quantity + " " + x.Unit + " left)" })
+            .ToList();
+    }
+
     private List<SelectListItem> LoadCategories()
     {
         return _db.Categories.AsNoTracking()

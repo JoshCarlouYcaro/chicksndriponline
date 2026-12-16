@@ -32,6 +32,7 @@ namespace ChicksNDrip.Models
         public bool IsTest { get; set; }
         public string Source { get; set; }
         public string FulfillmentStatus { get; set; }
+        public string CustomerName { get; set; }
         public string Status { get; set; }
     }
 
@@ -91,6 +92,7 @@ namespace ChicksNDrip.Models
         public DateTime To { get; set; }
 
         public PeriodSummary Today { get; set; }
+        public PeriodSummary Overall { get; set; }
         public OnlineStats OnlineToday { get; set; }
         public PeriodSummary Period { get; set; }
         public List<BankRow> Banks { get; set; }
@@ -101,6 +103,115 @@ namespace ChicksNDrip.Models
         public int TestCategories { get; set; }
         public int TestProducts { get; set; }
         public int TestOrders { get; set; }
+    }
+
+    public class DayRow
+    {
+        public DateTime Date { get; set; }
+        public string Label { get; set; }
+        public int Orders { get; set; }
+        public decimal Sales { get; set; }
+        public decimal Delivery { get; set; }
+        public decimal Cogs { get; set; }
+        public decimal Expenses { get; set; }
+        public decimal Net { get { return Sales - Cogs - Expenses; } }
+    }
+
+    public class ReportVM
+    {
+        public string Range { get; set; }
+        public string RangeLabel { get; set; }
+        public DateTime From { get; set; }
+        public DateTime To { get; set; }
+        public bool ByMonth { get; set; }
+
+        public PeriodSummary Period { get; set; }
+        public PeriodSummary Overall { get; set; }
+        public OnlineStats Online { get; set; }
+        public List<BankRow> Banks { get; set; }
+        public List<BestSellerRow> BestSellers { get; set; }
+        public List<DayRow> Days { get; set; }
+    }
+
+    public class RecordsVM
+    {
+        public string Range { get; set; }
+        public string RangeLabel { get; set; }
+        public DateTime From { get; set; }
+        public DateTime To { get; set; }
+        public string Source { get; set; }
+        public string Status { get; set; }
+        public string Q { get; set; }
+
+        public int Page { get; set; }
+        public int PageCount { get; set; }
+        public int TotalRecords { get; set; }
+
+        // Totals for the records that match the filters (completed orders only).
+        public decimal FilteredSales { get; set; }
+        public decimal FilteredDelivery { get; set; }
+        public int FilteredCompleted { get; set; }
+
+        public PeriodSummary Overall { get; set; }
+        public List<OrderRow> Rows { get; set; }
+    }
+
+    public class UserRow
+    {
+        public int UserID { get; set; }
+        public string Username { get; set; }
+        public string Role { get; set; }
+        public int Orders { get; set; }
+    }
+
+    public class AuditRow
+    {
+        public int AuditLogID { get; set; }
+        public DateTime Timestamp { get; set; }
+        public string PerformedBy { get; set; }
+        public string TableName { get; set; }
+        public string RecordID { get; set; }
+        public string Action { get; set; }
+        public string Reason { get; set; }
+        public string Summary { get; set; }
+        public string OldValues { get; set; }
+    }
+
+    public class AuditLogsVM
+    {
+        public string Q { get; set; }
+        public string Table { get; set; }
+        public string User { get; set; }
+        public DateTime? From { get; set; }
+        public DateTime? To { get; set; }
+        public int Page { get; set; }
+        public int PageCount { get; set; }
+        public int Total { get; set; }
+        public List<string> Tables { get; set; }
+        public List<string> Users { get; set; }
+        public List<AuditRow> Rows { get; set; }
+    }
+
+    public class PoolRow
+    {
+        public int StockPoolID { get; set; }
+        public string Name { get; set; }
+        public string Unit { get; set; }
+        public int Quantity { get; set; }
+        public int LowStockThreshold { get; set; }
+        public bool IsTest { get; set; }
+        public string Status { get; set; }
+        public List<string> Products { get; set; }
+    }
+
+    public class PoolLogRow
+    {
+        public DateTime DateLogged { get; set; }
+        public string PoolName { get; set; }
+        public string Unit { get; set; }
+        public string ProductLabel { get; set; }
+        public string ActionType { get; set; }
+        public int QuantityChanged { get; set; }
     }
 
     public class TestDataVM
@@ -155,6 +266,15 @@ namespace ChicksNDrip.Models
 
         [Display(Name = "Available")]
         public bool IsAvailable { get; set; } = true;
+
+        [Display(Name = "Shared stock")]
+        public int? StockPoolID { get; set; }
+
+        [Range(1, 1000, ErrorMessage = "Enter how many pieces one sale uses (1 or more).")]
+        [Display(Name = "Pieces used per 1 sold")]
+        public int PoolUnits { get; set; } = 1;
+
+        public IEnumerable<SelectListItem> Pools { get; set; }
 
         public string ExistingImagePath { get; set; }
 

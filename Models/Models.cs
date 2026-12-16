@@ -14,6 +14,7 @@ namespace ChicksNDrip.Models
         public const string StockIn = "StockIn";
         public const string SaleDeduction = "SaleDeduction";
         public const string VoidReturn = "VoidReturn";
+        public const string Adjust = "Adjust";
 
         // Order lifecycle. Status drives the sales figures; FulfillmentStatus is the customer-facing step.
         public const string Pending = "Pending";
@@ -102,8 +103,18 @@ namespace ChicksNDrip.Models
 
         public decimal SellingPrice { get; set; }
         public decimal CostPrice { get; set; }
+        // Own stock. Ignored when the product draws from a shared stock pool.
         public int StockQuantity { get; set; }
         public int LowStockThreshold { get; set; }
+
+        // Optional shared stock, for example one chicken supply (100 pcs) used by Regular, Boneless and Poppers.
+        public int? StockPoolID { get; set; }
+
+        [ForeignKey("StockPoolID")]
+        public virtual StockPool StockPool { get; set; }
+
+        // Pieces taken from the pool for every 1 sold.
+        public int PoolUnits { get; set; } = 1;
         public bool IsActive { get; set; }
         public bool IsTest { get; set; }
 
@@ -120,13 +131,24 @@ namespace ChicksNDrip.Models
             get { return string.IsNullOrWhiteSpace(Flavor) ? Name : Name + " - " + Flavor; }
         }
 
+        // How many can still be sold. For pooled products this needs StockPool to be loaded (Include).
+        [NotMapped]
+        public int AvailableStock
+        {
+            get
+            {
+                if (!StockPoolID.HasValue) return StockQuantity;
+                return StockPool == null ? 0 : StockPool.Quantity / Math.Max(1, PoolUnits);
+            }
+        }
+
         [NotMapped]
         public string StockStatus
         {
             get
             {
-                if (StockQuantity <= 0) return "out";
-                if (StockQuantity <= LowStockThreshold) return "low";
+                if (AvailableStock <= 0) return "out";
+                if (AvailableStock <= LowStockThreshold) return "low";
                 return "ok";
             }
         }
@@ -237,6 +259,10 @@ namespace ChicksNDrip.Models
         public decimal UnitPrice { get; set; }
         public decimal UnitCost { get; set; }
         public decimal Subtotal { get; set; }
+
+        // Snapshot of where this line's stock came from, so a void or cancel can put it back correctly.
+        public int? StockPoolID { get; set; }
+        public int PoolPieces { get; set; }
     }
 
     public class InventoryLog
@@ -272,6 +298,48 @@ namespace ChicksNDrip.Models
 
         public decimal Amount { get; set; }
         public bool IsTest { get; set; }
+    }
+
+    // One supply counted in pieces (for example "Chicken", 100 pcs) shared by several products.
+    public class StockPool
+    {
+        public int StockPoolID { get; set; }
+
+        [Required, StringLength(80)]
+        public string Name { get; set; }
+
+        [Required, StringLength(20)]
+        public string Unit { get; set; } = "pcs";
+
+        public int Quantity { get; set; }
+        public int LowStockThreshold { get; set; }
+        public bool IsTest { get; set; }
+
+        [NotMapped]
+        public string StockStatus
+        {
+            get
+            {
+                if (Quantity <= 0) return "out";
+                if (Quantity <= LowStockThreshold) return "low";
+                return "ok";
+            }
+        }
+    }
+
+    public class StockPoolLog
+    {
+        public int StockPoolLogID { get; set; }
+        public int StockPoolID { get; set; }
+        public int? ProductID { get; set; }
+        public int? OrderID { get; set; }
+
+        // StockIn | Sale (SaleDeduction) | VoidReturn | Adjust
+        [Required, StringLength(20)]
+        public string ActionType { get; set; }
+
+        public int QuantityChanged { get; set; }
+        public DateTime DateLogged { get; set; }
     }
 
     public class AppSetting

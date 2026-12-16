@@ -29,6 +29,23 @@
     var find = function (id) { for (var i = 0; i < state.prods.length; i++) if (state.prods[i].id === id) return state.prods[i]; return null; };
     var cartKeys = function () { return Object.keys(state.cart); };
 
+    // Products that share one stock (for example chicken) draw from the same pool, so what the other products in the
+    // cart already take is subtracted first.
+    function capFor(p) {
+        var cap = 50;
+        if (p.poolId) {
+            var used = 0;
+            cartKeys().forEach(function (k) {
+                var o = find(+k);
+                if (o && o.id !== p.id && o.poolId === p.poolId) used += state.cart[k] * o.poolUnits;
+            });
+            cap = Math.min(cap, Math.floor((p.poolQty - used) / Math.max(1, p.poolUnits)));
+        } else {
+            cap = Math.min(cap, p.stock);
+        }
+        return Math.max(0, cap);
+    }
+
     var toastTimer;
     function toast(msg, kind) {
         var t = $('toast');
@@ -63,7 +80,15 @@
             var p = find(+k);
             if (!p || !p.available) { delete state.cart[k]; changed = true; }
         });
-        if (changed) { save('cnd_cart', state.cart); toast('Some items in your order are no longer available.', 'warn'); }
+        // Shrink quantities that no longer fit the remaining stock.
+        cartKeys().forEach(function (k) {
+            var p = find(+k), cap = p ? capFor(p) : 0;
+            if (p && state.cart[k] > cap) {
+                if (cap <= 0) delete state.cart[k]; else state.cart[k] = cap;
+                changed = true;
+            }
+        });
+        if (changed) { save('cnd_cart', state.cart); toast('Some items in your order changed because stock is limited.', 'warn'); }
     }
 
     function render() {
@@ -115,12 +140,15 @@
         var p = find(id);
         if (!p || !p.available || !state.open) return;
         var q = (state.cart[id] || 0) + 1;
-        if (q > 50) { toast('That is the most you can order of one item.', 'warn'); return; }
+        if (q > capFor(p)) { toast(capFor(p) >= 50 ? 'That is the most you can order of one item.' : 'Only ' + capFor(p) + ' left.', 'warn'); return; }
         state.cart[id] = q; persist(); renderGrid(); renderCart();
     }
     function change(id, d) {
         var q = (state.cart[id] || 0) + d;
-        if (q <= 0) delete state.cart[id]; else if (q > 50) return; else state.cart[id] = q;
+        var p = find(id);
+        if (q <= 0) delete state.cart[id];
+        else if (!p || q > capFor(p)) { toast('Only ' + (p ? capFor(p) : 0) + ' left.', 'warn'); return; }
+        else state.cart[id] = q;
         persist(); renderGrid(); renderCart();
     }
     function remove(id) { delete state.cart[id]; persist(); renderGrid(); renderCart(); }

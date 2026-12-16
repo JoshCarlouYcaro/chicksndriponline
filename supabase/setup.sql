@@ -14,7 +14,7 @@ declare t text;
 begin
   foreach t in array array[
     'Users', 'Categories', 'Products', 'Orders', 'OrderItems', 'InventoryLogs',
-    'Expenses', 'AppSettings', 'DeviceSubscriptions', 'DataProtectionKeys'
+    'Expenses', 'AppSettings', 'DeviceSubscriptions', 'DataProtectionKeys', 'AuditLogs', 'StockPools', 'StockPoolLogs'
   ]
   loop
     if to_regclass(format('public.%I', t)) is not null then

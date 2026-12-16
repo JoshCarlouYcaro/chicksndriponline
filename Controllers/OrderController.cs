@@ -48,6 +48,7 @@ public class OrderController : Controller
             .ToList();
 
         var products = _db.Products.AsNoTracking()
+            .Include(p => p.StockPool)
             .Where(p => p.IsActive && p.Category.IsActive)
             .OrderBy(p => p.Category.DisplayOrder).ThenBy(p => p.Name).ThenBy(p => p.Flavor)
             .ToList()
@@ -58,7 +59,11 @@ public class OrderController : Controller
                 name = p.Name,
                 flavor = p.Flavor,
                 price = p.SellingPrice,
-                available = p.IsAvailable && p.StockQuantity > 0,
+                available = p.IsAvailable && p.AvailableStock > 0,
+                stock = p.AvailableStock,
+                poolId = p.StockPoolID,
+                poolUnits = p.PoolUnits,
+                poolQty = p.StockPool != null ? p.StockPool.Quantity : 0,
                 isTest = p.IsTest,
                 image = string.IsNullOrEmpty(p.ImagePath) ? null : p.ImagePath,
                 initials = p.Initials
@@ -138,6 +143,8 @@ public class OrderController : Controller
 
         decimal subtotal = 0m, cost = 0m;
         var pendingLogs = new List<InventoryLog>();
+        var pendingPoolLogs = new List<StockPoolLog>();
+        var poolNeeds = new Dictionary<int, int>();
 
         foreach (var line in lines)
         {
@@ -145,13 +152,23 @@ public class OrderController : Controller
                 return Fail("An item in your order is no longer on the menu. Please refresh the page.");
             if (!p.IsAvailable) return Fail(p.Label + " is not available right now.");
 
-            // Atomic stock deduction: only succeeds while enough stock remains.
             int qty = line.Quantity;
             int productId = line.ProductId;
-            int rows = _db.Products
-                .Where(x => x.ProductID == productId && x.StockQuantity >= qty)
-                .ExecuteUpdate(s => s.SetProperty(x => x.StockQuantity, x => x.StockQuantity - qty));
-            if (rows == 0) return Fail(p.Label + " is not available in that quantity right now.");
+            int pieces = 0;
+            if (p.StockPoolID.HasValue)
+            {
+                // Shared stock: add up what each pool must give. The pools are deducted together after this loop.
+                pieces = qty * Math.Max(1, p.PoolUnits);
+                poolNeeds[p.StockPoolID.Value] = poolNeeds.GetValueOrDefault(p.StockPoolID.Value) + pieces;
+            }
+            else
+            {
+                // Atomic stock deduction: only succeeds while enough stock remains.
+                int rows = _db.Products
+                    .Where(x => x.ProductID == productId && x.StockQuantity >= qty)
+                    .ExecuteUpdate(s => s.SetProperty(x => x.StockQuantity, x => x.StockQuantity - qty));
+                if (rows == 0) return Fail(p.Label + " is not available in that quantity right now.");
+            }
 
             var lineTotal = p.SellingPrice * qty;
             subtotal += lineTotal;
@@ -164,17 +181,36 @@ public class OrderController : Controller
                 Quantity = qty,
                 UnitPrice = p.SellingPrice,
                 UnitCost = p.CostPrice,
-                Subtotal = lineTotal
+                Subtotal = lineTotal,
+                StockPoolID = p.StockPoolID,
+                PoolPieces = pieces
             });
-            pendingLogs.Add(new InventoryLog
+            if (p.StockPoolID.HasValue)
             {
-                ProductID = p.ProductID,
-                ActionType = Const.SaleDeduction,
-                QuantityChanged = -qty,
-                UnitCost = p.CostPrice,
-                DateLogged = now
-            });
+                pendingPoolLogs.Add(new StockPoolLog
+                {
+                    StockPoolID = p.StockPoolID.Value,
+                    ProductID = p.ProductID,
+                    ActionType = Const.SaleDeduction,
+                    QuantityChanged = -pieces,
+                    DateLogged = now
+                });
+            }
+            else
+            {
+                pendingLogs.Add(new InventoryLog
+                {
+                    ProductID = p.ProductID,
+                    ActionType = Const.SaleDeduction,
+                    QuantityChanged = -qty,
+                    UnitCost = p.CostPrice,
+                    DateLogged = now
+                });
+            }
         }
+
+        var shortPool = StockHelper.TryDeductPools(_db, poolNeeds);
+        if (shortPool != null) return Fail("Not enough " + shortPool + " left for this order. Please lower the quantities.");
 
         decimal total = subtotal + order.DeliveryFee;
         decimal tendered;
@@ -202,6 +238,11 @@ public class OrderController : Controller
         {
             log.OrderID = order.OrderID;
             _db.InventoryLogs.Add(log);
+        }
+        foreach (var log in pendingPoolLogs)
+        {
+            log.OrderID = order.OrderID;
+            _db.StockPoolLogs.Add(log);
         }
         _db.SaveChanges();
         tx.Commit();

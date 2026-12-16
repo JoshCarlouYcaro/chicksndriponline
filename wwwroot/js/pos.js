@@ -22,6 +22,18 @@
     var find = function (id) { for (var i = 0; i < state.prods.length; i++) if (state.prods[i].id === id) return state.prods[i]; return null; };
     var cartKeys = function () { return Object.keys(state.cart); };
 
+    // How many of this product can be in the cart. Products that share one stock (for example chicken) draw from the
+    // same pool, so what the other products in the cart already take is subtracted first.
+    function capFor(p) {
+        if (!p.poolId) return p.stock;
+        var used = 0;
+        cartKeys().forEach(function (k) {
+            var o = find(+k);
+            if (o && o.id !== p.id && o.poolId === p.poolId) used += state.cart[k] * o.poolUnits;
+        });
+        return Math.max(0, Math.floor((p.poolQty - used) / Math.max(1, p.poolUnits)));
+    }
+
     var toastTimer;
     function toast(msg, kind) {
         var t = $('toast');
@@ -51,7 +63,7 @@
         cartKeys().forEach(function (k) {
             var p = find(+k), q = state.cart[k];
             if (!p || !p.available || p.stock <= 0) { delete state.cart[k]; toast('An item in your order is no longer available.', 'warn'); }
-            else if (q > p.stock) { state.cart[k] = p.stock; toast('Quantity adjusted to remaining stock for ' + p.name + '.', 'warn'); }
+            else if (q > capFor(p)) { state.cart[k] = capFor(p); toast('Quantity adjusted to remaining stock for ' + p.name + '.', 'warn'); }
         });
     }
 
@@ -105,7 +117,7 @@
         var p = find(id);
         if (!p || !p.available || p.stock <= 0) return;
         var q = (state.cart[id] || 0) + 1;
-        if (q > p.stock) { toast('Only ' + p.stock + ' left in stock.', 'warn'); return; }
+        if (q > capFor(p)) { toast('Only ' + capFor(p) + ' left in stock.', 'warn'); return; }
         state.cart[id] = q;
         renderGrid(); renderCart();
     }
@@ -113,7 +125,7 @@
         var p = find(id), q = (state.cart[id] || 0) + d;
         if (!p) return;
         if (q <= 0) delete state.cart[id];
-        else if (q > p.stock) { toast('Only ' + p.stock + ' left in stock.', 'warn'); return; }
+        else if (q > capFor(p)) { toast('Only ' + capFor(p) + ' left in stock.', 'warn'); return; }
         else state.cart[id] = q;
         renderGrid(); renderCart();
     }

@@ -12,6 +12,41 @@ Runs on Linux, deploys with Docker on Render, database and images on Supabase.
   menu as the POS, enter name, mobile number and delivery address (block and lot), pay Cash or GCash, and get an order ID with a
   live tracking page (Waiting for order, Preparing, On the way).
 
+## Shared stock (one chicken supply for many products)
+
+When several products come from the same supply, give them one shared stock instead of counting each separately.
+
+1. Admin > **Inventory** > **Add shared stock**: name it (for example `Chicken`), enter the pieces in stock (for example `100`).
+2. Admin > **Products** > edit a product > **Stock source**: choose the shared stock, and set **Pieces used per 1 sold**
+   (`1` for a one-piece meal, `5` for a poppers order that uses 5 pieces, and so on).
+3. Every product linked to the shared stock now shows how many can still be sold, and one sale of any of them lowers the same count.
+   With 100 pcs, Regular and Boneless (1 pc each) show 100, Poppers (5 pcs each) shows 20. Sell one Boneless: Regular and Boneless show 99, Poppers shows 19.
+
+Both the cashier screen and the customer page respect it, including a cart that mixes products from the same stock.
+Void, cancel and remove put the pieces back into the shared stock. Rice and other items can keep their own stock.
+Use **Add stock** to restock, and **Edit** to set a new count after checking the freezer (saved as an adjustment).
+
+### Upgrading an existing database
+The app adds the new tables and columns by itself on start-up. To do it by hand in Supabase, run `supabase/stock_pools.sql`.
+
+## Reports, records and safe delete
+
+- **Dashboard**: overall total sales (all time), today at a glance, online orders today and the latest transactions.
+- **Sales reports** (`/Admin/Reports`): Today, Yesterday, This week, Last week, This month, Last month, This year, All time
+  or a custom range, with sales by day (or by month for long ranges), payment breakdown and best sellers.
+- **Sales records** (`/Admin/Records`): every order with filters, search and paging, plus **Void** (keeps the record) and
+  **Remove** (deletes the record).
+- **Removing anything** (orders, products, categories, expenses, users) opens a dialog where you must type `REMOVE`
+  (capital letters). The server checks it again, saves a copy of the record in the audit log and deletes it in one database
+  transaction, so nothing disappears without a log entry. Removing an order also returns its stock to inventory.
+  A product that already has sales is hidden instead of deleted.
+- **Audit logs** (`/Admin/AuditLogs`): searchable and filterable list of everything that was removed, by whom and when.
+- **Users** (`/Admin/Users`): add Admin or Cashier accounts and remove the ones you no longer need.
+
+### Upgrading an existing database
+The app creates the `AuditLogs` table by itself on start-up. To create it by hand in Supabase, run
+`supabase/audit_logs.sql` in the SQL Editor.
+
 ## Run locally
 
 ```bash

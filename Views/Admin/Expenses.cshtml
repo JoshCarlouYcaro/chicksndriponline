@@ -55,10 +55,7 @@
                             <td>@(string.IsNullOrEmpty(e.Description) ? "-" : e.Description)</td>
                             <td class="r text-bad">&#8369;@e.Amount.ToString("N2")</td>
                             <td class="r">
-                                <form asp-action="DeleteExpense" asp-controller="Admin" method="post" class="inline" onsubmit="return confirm('Remove this expense?');">
-                                    <input type="hidden" name="id" value="@e.ExpenseID" />
-                                    <button type="submit" class="icon-btn danger" title="Remove expense" aria-label="Remove expense"><span class="material-symbols-outlined">delete</span></button>
-                                </form>
+                                <button type="button" class="icon-btn danger" data-remove data-kind="Expense" data-id="@e.ExpenseID" data-name="@(e.Category + " - \u20B1" + e.Amount.ToString("N2"))" data-note="This expense will no longer be deducted from profit." title="Remove expense" aria-label="Remove expense"><span class="material-symbols-outlined">delete</span></button>
                             </td>
                         </tr>
                     }

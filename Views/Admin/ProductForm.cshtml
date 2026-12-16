@@ -58,7 +58,7 @@ else
                     </div>
                 </div>
                 <div class="field-row">
-                    <div class="field">
+                    <div class="field" id="ownStockField">
                         @if (isNew)
                         {
                             <label asp-for="StockQuantity"></label>
@@ -75,6 +75,20 @@ else
                         <label asp-for="LowStockThreshold"></label>
                         <input asp-for="LowStockThreshold" class="input" type="number" min="0" inputmode="numeric" />
                         <span asp-validation-for="LowStockThreshold" class="field-error"></span>
+                    </div>
+                </div>
+                <div class="field-row">
+                    <div class="field">
+                        <label asp-for="StockPoolID">Stock source</label>
+                        <select asp-for="StockPoolID" asp-items="Model.Pools" class="input"><option value="">This product's own stock</option></select>
+                        <small class="muted">Pick a shared stock (for example Chicken) so products like Regular, Boneless and Poppers all use the same pieces. Create one in <a asp-action="Inventory">Inventory</a>.</small>
+                        <span asp-validation-for="StockPoolID" class="field-error"></span>
+                    </div>
+                    <div class="field" id="poolUnitsField">
+                        <label asp-for="PoolUnits"></label>
+                        <input asp-for="PoolUnits" class="input" type="number" min="1" inputmode="numeric" />
+                        <small class="muted">How many pieces come out of the shared stock for every 1 sold.</small>
+                        <span asp-validation-for="PoolUnits" class="field-error"></span>
                     </div>
                 </div>
                 <label class="switch"><input asp-for="IsActive" /><span class="slider"></span><span>Active / show on POS</span></label>
@@ -114,6 +128,19 @@ else
 }
 
 @section scripts {
+<script>
+(function () {
+    var pool = document.getElementById('StockPoolID');
+    if (!pool) return;
+    function toggle() {
+        var pooled = pool.value !== '';
+        document.getElementById('poolUnitsField').hidden = !pooled;
+        document.getElementById('ownStockField').hidden = pooled;
+    }
+    pool.addEventListener('change', toggle);
+    toggle();
+})();
+</script>
 <script>
 (function () {
     var f = document.getElementById('ImageFile');

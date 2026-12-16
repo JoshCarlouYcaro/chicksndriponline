@@ -43,6 +43,7 @@ public class PosController : Controller
             .ToList();
 
         var products = _db.Products.AsNoTracking()
+            .Include(p => p.StockPool)
             .Where(p => p.IsActive && p.Category.IsActive)
             .OrderBy(p => p.Category.DisplayOrder).ThenBy(p => p.Name).ThenBy(p => p.Flavor)
             .ToList()
@@ -53,7 +54,10 @@ public class PosController : Controller
                 name = p.Name,
                 flavor = p.Flavor,
                 price = p.SellingPrice,
-                stock = p.StockQuantity,
+                stock = p.AvailableStock,
+                poolId = p.StockPoolID,
+                poolUnits = p.PoolUnits,
+                poolQty = p.StockPool != null ? p.StockPool.Quantity : 0,
                 lowStock = p.LowStockThreshold,
                 isTest = p.IsTest,
                 available = p.IsAvailable,
@@ -126,6 +130,8 @@ public class PosController : Controller
         decimal subtotal = 0m, cost = 0m;
         var receiptItems = new List<object>();
         var pendingLogs = new List<InventoryLog>();
+        var pendingPoolLogs = new List<StockPoolLog>();
+        var poolNeeds = new Dictionary<int, int>();
 
         foreach (var line in lines)
         {
@@ -133,13 +139,23 @@ public class PosController : Controller
                 return Fail("An item in the cart is no longer on the menu. The menu has been refreshed.");
             if (!p.IsAvailable) return Fail(p.Label + " is not available right now.");
 
-            // Atomic stock deduction: only succeeds while enough stock remains, so two cashiers cannot oversell.
             int qty = line.Quantity;
             int productId = line.ProductId;
-            int rows = _db.Products
-                .Where(x => x.ProductID == productId && x.StockQuantity >= qty)
-                .ExecuteUpdate(s => s.SetProperty(x => x.StockQuantity, x => x.StockQuantity - qty));
-            if (rows == 0) return Fail("Not enough stock for " + p.Label + ".");
+            int pieces = 0;
+            if (p.StockPoolID.HasValue)
+            {
+                // Shared stock: add up what each pool must give. The pools are deducted together after this loop.
+                pieces = qty * Math.Max(1, p.PoolUnits);
+                poolNeeds[p.StockPoolID.Value] = poolNeeds.GetValueOrDefault(p.StockPoolID.Value) + pieces;
+            }
+            else
+            {
+                // Atomic stock deduction: only succeeds while enough stock remains, so two cashiers cannot oversell.
+                int rows = _db.Products
+                    .Where(x => x.ProductID == productId && x.StockQuantity >= qty)
+                    .ExecuteUpdate(s => s.SetProperty(x => x.StockQuantity, x => x.StockQuantity - qty));
+                if (rows == 0) return Fail("Not enough stock for " + p.Label + ".");
+            }
 
             var lineTotal = p.SellingPrice * qty;
             subtotal += lineTotal;
@@ -152,18 +168,37 @@ public class PosController : Controller
                 Quantity = qty,
                 UnitPrice = p.SellingPrice,
                 UnitCost = p.CostPrice,
-                Subtotal = lineTotal
+                Subtotal = lineTotal,
+                StockPoolID = p.StockPoolID,
+                PoolPieces = pieces
             });
-            pendingLogs.Add(new InventoryLog
+            if (p.StockPoolID.HasValue)
             {
-                ProductID = p.ProductID,
-                ActionType = Const.SaleDeduction,
-                QuantityChanged = -qty,
-                UnitCost = p.CostPrice,
-                DateLogged = now
-            });
+                pendingPoolLogs.Add(new StockPoolLog
+                {
+                    StockPoolID = p.StockPoolID.Value,
+                    ProductID = p.ProductID,
+                    ActionType = Const.SaleDeduction,
+                    QuantityChanged = -pieces,
+                    DateLogged = now
+                });
+            }
+            else
+            {
+                pendingLogs.Add(new InventoryLog
+                {
+                    ProductID = p.ProductID,
+                    ActionType = Const.SaleDeduction,
+                    QuantityChanged = -qty,
+                    UnitCost = p.CostPrice,
+                    DateLogged = now
+                });
+            }
             receiptItems.Add(new { name = p.Label, qty, price = p.SellingPrice, total = lineTotal });
         }
+
+        var shortPool = StockHelper.TryDeductPools(_db, poolNeeds);
+        if (shortPool != null) return Fail("Not enough " + shortPool + " left for this order.");
 
         // The discount applies to the food only; the delivery fee is added afterwards.
         decimal discount = discountType == "None"
@@ -196,6 +231,11 @@ public class PosController : Controller
         {
             log.OrderID = order.OrderID;
             _db.InventoryLogs.Add(log);
+        }
+        foreach (var log in pendingPoolLogs)
+        {
+            log.OrderID = order.OrderID;
+            _db.StockPoolLogs.Add(log);
         }
         _db.SaveChanges();
         tx.Commit();
@@ -325,19 +365,8 @@ public class PosController : Controller
         {
             foreach (var item in order.Items)
             {
-                int qty = item.Quantity;
-                int productId = item.ProductID;
-                _db.Products.Where(p => p.ProductID == productId)
-                    .ExecuteUpdate(s => s.SetProperty(p => p.StockQuantity, p => p.StockQuantity + qty));
-                _db.InventoryLogs.Add(new InventoryLog
-                {
-                    ProductID = productId,
-                    ActionType = Const.VoidReturn,
-                    QuantityChanged = qty,
-                    UnitCost = item.UnitCost,
-                    DateLogged = now,
-                    OrderID = order.OrderID
-                });
+                StockHelper.ReturnStock(_db, item);
+                StockHelper.LogReturn(_db, item, order.OrderID, now);
             }
             order.Status = Const.Cancelled;
             order.FulfillmentStatus = Const.StepCancelled;

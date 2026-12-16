@@ -17,6 +17,9 @@ public class AppDbContext : DbContext, IDataProtectionKeyContext
     public DbSet<Expense> Expenses { get; set; }
     public DbSet<AppSetting> AppSettings { get; set; }
     public DbSet<DeviceSubscription> DeviceSubscriptions { get; set; }
+    public DbSet<AuditLog> AuditLogs { get; set; }
+    public DbSet<StockPool> StockPools { get; set; }
+    public DbSet<StockPoolLog> StockPoolLogs { get; set; }
 
     // Keeps login cookies and anti-forgery tokens valid across restarts and redeploys.
     public DbSet<DataProtectionKey> DataProtectionKeys { get; set; }
@@ -42,6 +45,17 @@ public class AppDbContext : DbContext, IDataProtectionKeyContext
         mb.Entity<Order>().HasIndex(o => o.PublicToken).IsUnique();
         mb.Entity<Order>().HasIndex(o => new { o.Source, o.Status });
         mb.Entity<DeviceSubscription>().HasIndex(s => s.Endpoint).IsUnique();
+
+        mb.Entity<Product>().HasOne(p => p.StockPool).WithMany()
+            .HasForeignKey(p => p.StockPoolID).IsRequired(false).OnDelete(DeleteBehavior.Restrict);
+        mb.Entity<StockPoolLog>().HasOne<StockPool>().WithMany()
+            .HasForeignKey(l => l.StockPoolID).OnDelete(DeleteBehavior.Restrict);
+        mb.Entity<StockPoolLog>().HasIndex(l => l.OrderID);
+
+        mb.Entity<AuditLog>().HasIndex(a => a.Timestamp);
+        mb.Entity<AuditLog>().HasIndex(a => a.TableName);
+        if (Database.IsNpgsql())
+            mb.Entity<AuditLog>().Property(a => a.Timestamp).HasColumnType("timestamp without time zone");
 
         // Be explicit for the one nullable timestamp: Npgsql refuses "unspecified" times in timestamptz columns.
         if (Database.IsNpgsql())

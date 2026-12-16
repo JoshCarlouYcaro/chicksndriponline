@@ -39,10 +39,7 @@
                             </td>
                             <td class="r nowrap">
                                 <button type="button" class="btn btn-sm" data-edit data-id="@c.CategoryID" data-name="@c.CategoryName" data-order="@c.DisplayOrder" data-active="@(c.IsActive ? "1" : "0")" data-test="@(c.IsTest ? "1" : "0")"><span class="material-symbols-outlined">edit</span>Edit</button>
-                                <form asp-action="DeleteCategory" asp-controller="Admin" method="post" class="inline" onsubmit="return confirm('Delete this category?');">
-                                    <input type="hidden" name="id" value="@c.CategoryID" />
-                                    <button type="submit" class="btn btn-sm btn-ghost-danger"><span class="material-symbols-outlined">delete</span>Delete</button>
-                                </form>
+                                <button type="button" class="btn btn-sm btn-ghost-danger" data-remove data-kind="Category" data-id="@c.CategoryID" data-name="@c.CategoryName" data-note="A category that still has products cannot be removed."><span class="material-symbols-outlined">delete</span>Remove</button>
                             </td>
                         </tr>
                     }
